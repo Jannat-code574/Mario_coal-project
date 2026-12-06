@@ -327,6 +327,59 @@ alloc_entity:                  ; -> DI = free record, CF=1 if table full
     ret
 
 ; ===========================================================================
+;  One game frame
+; ===========================================================================
+game_frame:
+    inc byte [frame_ctr]
+    cmp byte [game_state],0
+    jne .ret                   ; level complete: world frozen
+    mov ax,[mario_y]           ; feet of previous frame (stomp test, 5.6)
+    add ax,[mario_h]
+    mov [prev_feet],ax
+    mov al,[keys+SC_LSHIFT]    ; run = either Shift key
+    or al,[keys+SC_RSHIFT]
+    mov [key_run],al
+
+    call update_hspeed         ; 5.2
+    call update_vspeed
+    mov si,mario_x
+    mov ax,[mario_vx]
+    call add_vel
+    call resolve_x
+    mov si,mario_y
+    mov ax,[mario_vy]
+    call add_vel
+    call resolve_y
+
+    call camera_update         ; 5.3
+    call enemies_update        ; 5.5
+    call mario_enemy_collisions ; 5.6
+    call collect_tiles         ; coins, flag pole
+
+    cmp word [mario_y],MAP_H*16      ; pit: y >= 192 (5.7 stub)
+    jl .alive
+    mov byte [dead],2          ; pit: no hop
+.alive:
+    cmp word [invuln],0
+    je .noinv
+    dec word [invuln]
+.noinv:
+    cmp byte [sec_pending],0   ; clock: one unit per real second (from timer ISR)
+    je .nt
+    dec byte [sec_pending]
+    cmp word [time_left],0
+    je .nt
+    dec word [time_left]
+    jnz .nt
+    call mario_die
+.nt:
+    cmp byte [dead],0
+    je .ret
+    call enter_dying
+.ret:
+    ret
+
+; ===========================================================================
 ;  5.1  HERO FORMS & HEALTH      HP: 1 = Small (16x16), 2 = Super (16x32)
 ;       Feet stay fixed when the form changes: y_top = y_feet - height
 ; ===========================================================================
@@ -1732,6 +1785,158 @@ DrawText:
     ret
 
 ; ===========================================================================
+;  MODULE 14  GAME STATES, SCREENS AND MENUS   (jump tables state_upd/state_drw)
+; ===========================================================================
+;--------------------------------------------------------------------------
+; set_state : AL = new state. Clears pending key presses, the state timer and
+;             pending clock seconds (so resuming never "catches up").
+;--------------------------------------------------------------------------
+set_state:
+    xor ah,ah
+    mov [state],ax
+    mov word [state_timer],0
+    mov byte [sec_pending],0
+clear_edges:
+    push ax
+    push cx
+    push di
+    push es
+    push ds
+    pop es
+    mov di,edges
+    mov cx,128
+    xor al,al
+    rep stosb
+    pop es
+    pop di
+    pop cx
+    pop ax
+    ret
+
+test_edge:                     ; BX = scan code -> CF=1 if newly pressed (consumed)
+    cmp byte [edges+bx],0
+    je .no
+    mov byte [edges+bx],0
+    stc
+    ret
+.no:
+    clc
+    ret
+
+enter_title:
+    mov byte [menu_sel],0
+    mov al,ST_TITLE
+    jmp set_state
+
+fill_bb:                       ; AX = colour word -> whole back buffer
+    push di
+    push cx
+    xor di,di
+    mov cx,32000
+    rep stosw
+    pop cx
+    pop di
+    ret
+
+su_nop:
+    ret
+
+; ---- TITLE -------------------------------------------------------------------
+su_title:
+    KEYEDGE SC_UP
+    jnc .d
+    mov byte [menu_sel],0
+.d: KEYEDGE SC_DOWN
+    jnc .e
+    mov byte [menu_sel],1
+.e: KEYEDGE SC_ESC
+    jnc .f
+    mov al,ST_EXIT
+    jmp set_state
+.f: KEYEDGE SC_ENTER
+    jnc .r
+    cmp byte [menu_sel],0
+    jne .quit
+    call NewGame               ; score, coins, lives, level
+    mov al,ST_PLAYING
+    jmp set_state
+.quit:
+    mov al,ST_EXIT
+    jmp set_state
+.r: ret
+
+sd_title:
+    mov es,[backseg]
+    mov ax,0909h
+    call fill_bb
+    mov word [sx],0
+    mov word [sy],0
+    RR 0,160,320,40,6
+    RR 0,160,320,6,2
+    BOX 40,20,240,60,0,15
+    TEXT s_title,72,30,4,12
+    TEXT s_sub,104,60,2,14
+    BOX 100,96,120,52,0,15
+    mov al,15
+    cmp byte [menu_sel],0
+    jne .c0
+    mov al,14
+.c0:
+    TEXT s_start,140,104,2,al
+    mov al,15
+    cmp byte [menu_sel],1
+    jne .c1
+    mov al,14
+.c1:
+    TEXT s_exit,140,124,2,al
+    mov word [txt_y],104       ; highlight arrow
+    cmp byte [menu_sel],0
+    je .ay
+    mov word [txt_y],124
+.ay:
+    mov word [txt_x],122
+    mov word [txt_sc],2
+    mov byte [color],14
+    mov si,s_arrow
+    call DrawText
+    TEXT s_help,100,176,1,15
+    SPRITE 56,144,spr_small_stand,0
+    SPRITE 250,144,spr_goomba,0
+    SPRITE 270,144,spr_koopa,0
+    call present
+    ret
+
+; ---- PLAYING / PAUSED --------------------------------------------------------
+su_playing:
+    KEYEDGE SC_P
+    jnc .a
+    mov al,ST_PAUSED
+    jmp set_state
+.a: KEYEDGE SC_ESC
+    jnc .b
+    jmp enter_title
+.b: jmp game_frame             ; may switch to DYING or WIN
+
+su_paused:
+    KEYEDGE SC_P
+    jnc .a
+    mov al,ST_PLAYING
+    jmp set_state
+.a: KEYEDGE SC_ESC
+    jnc .r
+    jmp enter_title
+.r: ret
+
+sd_paused:                     ; picture stays visible, clock and world frozen
+    call render_world
+    mov word [sx],0
+    mov word [sy],0
+    BOX 96,72,128,56,0,15
+    TEXT s_paused,136,84,2,14
+    TEXT s_resume,126,108,1,15
+    call present
+    ret
+
 
 ;--------------------------------------------------------------------------
 ; MODULE 10  RectOverlap : CF=1 if the rectangles stored in ro_* overlap
@@ -2093,6 +2298,10 @@ s_gofinal   db 'FINAL SCORE:',0
 s_gocoins   db 'COINS:',0
 s_gotime    db 'TIME:',0
 s_gotitle   db 'PRESS ENTER FOR THE TITLE',0
+
+; state machine jump tables (index = state number x 2)
+state_upd   dw su_title,su_playing,su_paused,su_dying,su_lifelost,su_win,su_complete,su_gameover,su_nop
+state_drw   dw sd_title,render,sd_paused,render,sd_lifelost,render,sd_complete,sd_gameover,su_nop
 
 %include "SPRITES.INC"
 
