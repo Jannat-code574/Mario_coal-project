@@ -313,6 +313,19 @@ kbd_isr:
     pop ax
     iret
 
+alloc_entity:                  ; -> DI = free record, CF=1 if table full
+    mov di,entities
+    mov cx,MAX_ENT
+.l: cmp byte [di+E_TYPE],0
+    je .ok
+    add di,E_SIZE
+    loop .l
+    stc
+    ret
+.ok:
+    clc
+    ret
+
 ; ===========================================================================
 ;  5.2  MOVEMENT & PHYSICS
 ; ===========================================================================
@@ -623,6 +636,105 @@ camera_update:
     mov byte [mario_xf],0
     mov word [mario_vx],0
 .ret:
+    ret
+
+; ===========================================================================
+;  5.5  ENEMIES  (table of fixed-size records)
+; ===========================================================================
+enemies_update:
+    xor dx,dx                  ; count active enemies first
+    mov si,entities
+    mov cx,MAX_ENT
+.cnt:
+    cmp byte [si+E_TYPE],0
+    je .cn
+    cmp byte [si+E_ACT],0
+    je .cn
+    inc dx
+.cn:
+    add si,E_SIZE
+    loop .cnt
+    mov [act_count],dl
+    mov si,entities
+    mov cx,MAX_ENT
+.lp:
+    cmp byte [si+E_TYPE],0
+    je .nx
+    push cx
+    call update_one
+    pop cx
+.nx:
+    add si,E_SIZE
+    loop .lp
+    ret
+
+update_one:                    ; SI = record
+    mov ax,[si+E_Y]
+    cmp ax,MAP_H*16+16         ; fell below the map -> removed
+    jg .remove
+    mov ax,[si+E_X]
+    add ax,16
+    mov bx,[camera_x]
+    sub bx,32
+    cmp ax,bx                  ; far left of the camera -> removed
+    jl .remove
+    cmp byte [si+E_ACT],0
+    jne .active
+    mov ax,[si+E_X]            ; wake up within 1 tile of the visible screen
+    mov bx,[camera_x]
+    add bx,SCR_W+16
+    cmp ax,bx
+    jge .ret
+    cmp byte [act_count],MAX_ACTIVE
+    jae .ret                   ; at most 8 active at once
+    mov byte [si+E_ACT],1
+    inc byte [act_count]
+.active:
+    mov al,[si+E_TYPE]
+    cmp al,ET_FLAT
+    je .flat
+    cmp al,ET_SHELL
+    je .shell
+    call walker_update         ; goomba, koopa, mushroom
+    ret
+.flat:                         ; flattened goomba disappears after ~1 s
+    dec byte [si+E_TIMER]
+    jnz .ret
+    jmp .remove
+.shell:
+    call shell_update
+    ret
+.remove:
+    mov byte [si+E_TYPE],0
+.ret:
+    ret
+
+enemy_fall:                    ; CF=1 standing on ground, CF=0 fell this frame
+    mov ax,[si+E_X]
+    add ax,8
+    mov bx,[si+E_Y]
+    add bx,16
+    call tile_at
+    call is_solid
+    jc .ground
+    add word [si+E_Y],2        ; gravity: 2 px per frame
+    mov ax,[si+E_X]
+    add ax,8
+    mov bx,[si+E_Y]
+    add bx,16
+    call tile_at
+    call is_solid
+    jnc .air
+    mov cl,4                   ; entered the floor: snap on top of it
+    shr bx,cl
+    shl bx,cl
+    sub bx,16
+    mov [si+E_Y],bx
+.air:
+    clc
+    ret
+.ground:
+    stc
     ret
 
 stomp_test:                    ; CF=1 if Mario is moving down and his feet
@@ -1208,6 +1320,18 @@ solid_set   db 'G','B','?','M','U','P','S'
 stomp_table dw 100,200,400,500,800,1000,2000,4000,5000,8000
 
 %include "SPRITES.INC"
+
+; enemy spawn list: type, x, y  (terminated by 0)
+enemy_init:
+    db ET_GOOMBA
+    dw 400,144
+    db ET_GOOMBA
+    dw 560,144
+    db ET_KOOPA
+    dw 624,144
+    db ET_GOOMBA
+    dw 700,144
+    db 0
 
 ; Level: 60 x 12 tiles.  . air  G ground  B brick  ? coin block  M mushroom block
 ;        U used block  P pipe  S stair  C coin  F flag pole
