@@ -245,11 +245,603 @@ no_memory:
     mov ax,4C01h
     int 21h
 
+; ---- map access --------------------------------------------------------------
+GetTile:
+tile_at:                       ; AX = world x, BX = world y -> AL = tile char
+    push bx                    ; (preserves BX, CX, DX; sets last_tile_ofs)
+    push cx
+    push dx
+    test ax,ax
+    js .solid                  ; outside the level on the sides = wall
+    cmp ax,LEVEL_PX
+    jae .solid
+    test bx,bx
+    js .empty                  ; above / below the map = air
+    cmp bx,MAP_H*16
+    jae .empty
+    mov cl,4
+    shr ax,cl
+    shr bx,cl
+    mov cx,ax                  ; column
+    mov ax,bx                  ; row
+    mov bx,MAP_W
+    mul bx
+    add ax,cx
+    mov bx,ax
+    mov [last_tile_ofs],bx
+    mov al,[level_work+bx]
+    jmp .out
+.solid:
+    mov al,'G'
+    jmp .bad
+.empty:
+    mov al,'.'
+.bad:
+    mov word [last_tile_ofs],0FFFFh
+.out:
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+is_solid:                      ; AL = tile -> CF=1 if solid
+    push cx
+    push si
+    mov si,solid_set
+    mov cx,SOLID_N
+.l: cmp al,[si]
+    je .y
+    inc si
+    loop .l
+    pop si
+    pop cx
+    clc
+    ret
+.y: pop si
+    pop cx
+    stc
+    ret
+
+abs_ax:
+    or ax,ax
+    jns .r
+    neg ax
+.r: ret
+
+
 ; ===========================================================================
-;  Graphics code (Modules 2, 3, 4, 5): video primitives, tile drawing, DrawSprite,
-;  frame buffer.  See GRAPHICS.INC
+;  Rendering (placeholder rectangles - swap in your sprites here)
 ; ===========================================================================
-%include "GRAPHICS.INC"
+render:
+    call render_world
+    call present
+    ret
+
+render_world:                  ; everything except the copy to video memory
+    mov es,[backseg]
+    xor di,di                  ; sky
+    mov cx,32000
+    mov ax,0909h
+    rep stosw
+    call draw_tiles
+    call draw_entities
+    call draw_mario
+    call draw_hud
+    ret
+
+present:                       ; back buffer -> video memory (one block copy)
+    call wait_retrace
+    push ds
+    push es
+    mov ax,[backseg]
+    mov ds,ax
+    xor si,si
+    mov ax,0A000h
+    mov es,ax
+    xor di,di
+    mov cx,32000
+    rep movsw
+    pop es
+    pop ds
+    ret
+
+draw_rect:                     ; AX=x BX=y CX=w DX=h (signed, clipped), [color]
+    push si
+    push di
+    cmp ax,0
+    jge .x1
+    add cx,ax
+    xor ax,ax
+.x1:
+    mov si,ax
+    add si,cx
+    cmp si,SCR_W
+    jle .x2
+    mov cx,SCR_W
+    sub cx,ax
+.x2:
+    cmp cx,0
+    jle .done
+    cmp bx,0
+    jge .y1
+    add dx,bx
+    xor bx,bx
+.y1:
+    mov si,bx
+    add si,dx
+    cmp si,200
+    jle .y2
+    mov dx,200
+    sub dx,bx
+.y2:
+    cmp dx,0
+    jle .done
+    mov di,bx                  ; di = y*320 + x
+    mov si,bx
+    push cx
+    mov cl,8
+    shl di,cl
+    mov cl,6
+    shl si,cl
+    pop cx
+    add di,si
+    add di,ax
+    mov al,[color]
+.row:
+    push cx
+    push di
+    rep stosb
+    pop di
+    pop cx
+    add di,SCR_W
+    dec dx
+    jnz .row
+.done:
+    pop di
+    pop si
+    ret
+
+rect_rel:                      ; like draw_rect, offsets relative to [sx],[sy]
+    add ax,[sx]
+    add bx,[sy]
+    jmp draw_rect
+
+DrawMap:
+draw_tiles:                    ; 20 visible columns + 1 partial (5.3)
+    mov ax,[camera_x]
+    mov cl,4
+    shr ax,cl
+    mov [d_col0],ax            ; first column to draw
+    mov ax,[camera_x]
+    and ax,15
+    mov [d_xoff],ax            ; shift right-to-left by camera_x mod 16
+    mov word [d_r],0
+.rowl:
+    mov word [d_i],0
+.coll:
+    mov ax,[d_col0]
+    add ax,[d_i]
+    cmp ax,MAP_W
+    jae .nextc
+    mov cx,ax
+    mov ax,[d_r]
+    mov bx,MAP_W
+    mul bx
+    add ax,cx
+    mov bx,ax
+    mov al,[level_work+bx]
+    cmp al,'.'
+    je .nextc
+    push ax
+    mov ax,[d_i]
+    mov cl,4
+    shl ax,cl
+    sub ax,[d_xoff]
+    mov [sx],ax
+    mov ax,[d_r]
+    shl ax,cl
+    add ax,HUD_H
+    mov [sy],ax
+    pop ax
+    call draw_tile
+.nextc:
+    inc word [d_i]
+    cmp word [d_i],21
+    jb .coll
+    inc word [d_r]
+    cmp word [d_r],MAP_H
+    jb .rowl
+    ret
+
+DrawTile:
+draw_tile:                     ; AL = tile char, [sx],[sy] = screen position
+    cmp al,'G'
+    jne .t1
+    RR 0,0,16,16,6
+    RR 0,0,16,2,2
+    ret
+.t1:
+    cmp al,'B'
+    jne .t2
+    RR 0,0,16,16,4
+    RR 0,7,16,1,0
+    RR 7,0,1,7,0
+    ret
+.t2:
+    cmp al,'?'
+    je .q
+    cmp al,'M'
+    jne .t3
+.q: RR 0,0,16,16,14
+    RR 4,4,8,8,6
+    ret
+.t3:
+    cmp al,'U'
+    jne .t4
+    RR 0,0,16,16,8
+    ret
+.t4:
+    cmp al,'P'
+    jne .t5
+    RR 0,0,16,16,10
+    RR 0,0,2,16,2
+    ret
+.t5:
+    cmp al,'S'
+    jne .t6
+    RR 0,0,16,16,7
+    RR 0,15,16,1,8
+    ret
+.t6:
+    cmp al,'C'
+    jne .t7
+    RR 5,3,6,10,14
+    ret
+.t7:
+    cmp al,'F'
+    jne .ret
+    RR 7,0,2,16,15
+.ret:
+    ret
+
+draw_entities:                 ; draws only entities with -16 < screen_x < 320
+    mov si,entities
+    mov cx,MAX_ENT
+.l:
+    cmp byte [si+E_TYPE],0
+    je .n
+    cmp byte [si+E_ACT],0
+    je .n
+    mov ax,[si+E_X]
+    sub ax,[camera_x]
+    cmp ax,-16
+    jle .n
+    cmp ax,SCR_W
+    jge .n
+    mov [sx],ax
+    mov ax,[si+E_Y]
+    add ax,HUD_H
+    mov [sy],ax
+    xor bx,bx                  ; flags
+    mov al,[si+E_TYPE]
+    cmp al,ET_GOOMBA
+    jne .t1
+    mov ax,spr_goomba
+    jmp .draw
+.t1:
+    cmp al,ET_KOOPA
+    jne .t2
+    mov ax,spr_koopa           ; art faces left: mirror when walking right
+    cmp byte [si+E_DIR],0
+    jl .draw
+    mov bx,SPR_MIRROR
+    jmp .draw
+.t2:
+    cmp al,ET_SHELL
+    jne .t3
+    mov ax,spr_shell
+    jmp .draw
+.t3:
+    cmp al,ET_MUSH
+    jne .t4
+    mov ax,spr_mushroom
+    jmp .draw
+.t4:
+    mov ax,spr_goomba_flat
+.draw:
+    push word [sx]
+    push word [sy]
+    push ax
+    push bx
+    call DrawSprite
+.n:
+    add si,E_SIZE
+    loop .l
+    ret
+
+draw_mario:                    ; pose: jump in the air, run when moving, else stand
+    mov ax,[mario_x]
+    sub ax,[camera_x]
+    mov [sx],ax
+    mov ax,[mario_y]
+    add ax,HUD_H
+    mov [sy],ax
+    xor bx,bx
+    cmp byte [facing],0        ; art faces right, mirror when facing left
+    je .nf
+    mov bx,SPR_MIRROR
+.nf:
+    cmp word [invuln],0        ; blink = half-transparent every other 2 frames
+    je .pick
+    test byte [invuln],2
+    jz .pick
+    or bx,SPR_HALF
+.pick:
+    mov [spr_flags],bx
+    cmp byte [mario_hp],2
+    je .super
+    mov ax,spr_small_jump
+    cmp byte [on_ground],0
+    je .go
+    mov ax,spr_small_stand
+    cmp word [mario_vx],0
+    je .go
+    mov ax,spr_small_run
+    jmp .go
+.super:
+    mov ax,spr_super_jump
+    cmp byte [on_ground],0
+    je .go
+    mov ax,spr_super_stand
+    cmp word [mario_vx],0
+    je .go
+    mov ax,spr_super_run
+.go:
+    push word [sx]
+    push word [sy]
+    push ax
+    push word [spr_flags]
+    call DrawSprite
+    ret
+
+; ===========================================================================
+;  PROJECT MODULES 2, 3, 4, 5  (video primitives, map reset, sprites)
+; ===========================================================================
+
+;--------------------------------------------------------------------------
+; MODULE 2  PutPixel(x, y, colour)       push x, push y, push colour
+; purpose : write one pixel into the frame buffer (ES), clipped to the screen
+; offset  : y*320 + x  =  (y << 8) + (y << 6) + x
+; destroys: nothing (callee pops its 6 bytes of arguments: RET 6)
+;--------------------------------------------------------------------------
+PutPixel:
+    push bp
+    mov bp,sp
+    push ax
+    push bx
+    push cx
+    push di
+    mov ax,[bp+8]              ; x
+    mov bx,[bp+6]              ; y
+    cmp ax,0
+    jl .out
+    cmp ax,SCR_W
+    jge .out
+    cmp bx,0
+    jl .out
+    cmp bx,200
+    jge .out
+    mov di,bx
+    mov cl,8
+    shl di,cl
+    mov cl,6
+    shl bx,cl
+    add di,bx
+    add di,ax
+    mov al,[bp+4]              ; colour
+    mov [es:di],al
+.out:
+    pop di
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 6
+
+;--------------------------------------------------------------------------
+; MODULE 2  FillRect(x, y, w, h, colour)   push x,y,w,h,colour (in that order)
+; purpose : filled rectangle in the frame buffer, clipped (uses draw_rect)
+; destroys: nothing (RET 10)
+;--------------------------------------------------------------------------
+FillRect:
+    push bp
+    mov bp,sp
+    push ax
+    push bx
+    push cx
+    push dx
+    mov al,[bp+4]
+    mov [color],al
+    mov ax,[bp+12]             ; x
+    mov bx,[bp+10]             ; y
+    mov cx,[bp+8]              ; w
+    mov dx,[bp+6]              ; h
+    call draw_rect
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 10
+
+%ifdef TEST_SCREEN
+;--------------------------------------------------------------------------
+; MODULE 2 test screen: 16 colour bars + diagonal line, wait for a key
+;--------------------------------------------------------------------------
+video_test:
+    mov es,[backseg]
+    xor di,di
+    mov cx,32000
+    xor ax,ax
+    rep stosw
+    xor si,si
+.bar:
+    mov ax,si
+    mov bx,20
+    mul bx
+    push ax                    ; x
+    mov ax,10
+    push ax                    ; y
+    mov ax,20
+    push ax                    ; w
+    mov ax,100
+    push ax                    ; h
+    push si                    ; colour = bar number
+    call FillRect
+    inc si
+    cmp si,16
+    jb .bar
+    xor si,si
+.dg:
+    push si                    ; x
+    mov ax,si
+    add ax,120
+    push ax                    ; y
+    mov ax,15
+    push ax                    ; colour
+    call PutPixel
+    inc si
+    cmp si,100
+    jb .dg
+    call present
+    xor ah,ah                  ; BIOS: wait for a key
+    int 16h
+    ret
+%endif
+
+;--------------------------------------------------------------------------
+; MODULE 3  ResetMap : working map <- original map (block copy, REP MOVSB)
+; in/out  : none            destroys: SI, DI, CX (ES preserved)
+;--------------------------------------------------------------------------
+ResetMap:
+    push es
+    push ds
+    pop es
+    mov si,level_orig
+    mov di,level_work
+    mov cx,MAP_W*MAP_H
+    rep movsb
+    pop es
+    ret
+
+;--------------------------------------------------------------------------
+; MODULE 4  DrawSprite(x, y, address, flags)   push x, y, address, flags
+; purpose : draw a sprite (data: width, height, pixels) into the frame buffer
+;           - colour 0 is transparent       - clipped on all four screen edges
+;           - flags: SPR_MIRROR flips left/right, SPR_HALF draws every other pixel
+; destroys: nothing (RET 8)
+;--------------------------------------------------------------------------
+DrawSprite:
+    push bp
+    mov bp,sp
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    mov ax,[bp+10]
+    mov [sp_x],ax
+    mov ax,[bp+8]
+    mov [sp_y],ax
+    mov ax,[bp+4]
+    mov [sp_fl],ax
+    mov si,[bp+6]
+    xor ah,ah
+    mov al,[si]
+    mov [sp_w],ax
+    mov al,[si+1]
+    mov [sp_h],ax
+    add si,2
+    xor dx,dx                  ; dx = row
+.rowl:
+    mov ax,[sp_y]
+    add ax,dx
+    cmp ax,0
+    jl .skiprow
+    cmp ax,200
+    jge .skiprow
+    mov [sp_sy],ax
+    mov di,ax                  ; di = sy*320
+    mov bx,ax
+    mov cl,8
+    shl di,cl
+    mov cl,6
+    shl bx,cl
+    add di,bx
+    xor cx,cx                  ; cx = column
+.coll:
+    mov bx,cx
+    test byte [sp_fl],SPR_MIRROR
+    jz .nm
+    mov bx,[sp_w]
+    dec bx
+    sub bx,cx
+.nm:
+    mov al,[si+bx]
+    or al,al
+    jz .nextc                  ; transparent
+    mov bx,[sp_x]
+    add bx,cx                  ; screen x
+    cmp bx,0
+    jl .nextc
+    cmp bx,SCR_W
+    jge .nextc
+    test byte [sp_fl],SPR_HALF
+    jz .put
+    push ax
+    mov ax,bx
+    add ax,[sp_sy]
+    test al,1
+    pop ax
+    jnz .nextc                 ; checkerboard
+.put:
+    mov [es:bx+di],al
+.nextc:
+    inc cx
+    cmp cx,[sp_w]
+    jb .coll
+.skiprow:
+    add si,[sp_w]
+    inc dx
+    cmp dx,[sp_h]
+    jb .rowl
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    pop bp
+    ret 8
+
+;--------------------------------------------------------------------------
+; MODULE 5  wait_retrace : wait for the start of vertical retrace (no tearing)
+; destroys: nothing
+;--------------------------------------------------------------------------
+wait_retrace:
+    push ax
+    push dx
+    mov dx,3DAh
+.a: in al,dx
+    test al,8
+    jnz .a                     ; wait until retrace is over
+.b: in al,dx
+    test al,8
+    jz .b                      ; wait until the next one starts
+    pop dx
+    pop ax
+    ret
 
 ; ===========================================================================
 ;  Data
