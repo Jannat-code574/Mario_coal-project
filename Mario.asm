@@ -595,6 +595,34 @@ abs_ax:
     neg ax
 .r: ret
 
+; ===========================================================================
+;  5.3  CAMERA & SCROLLING  (update once per frame, after Mario has moved)
+; ===========================================================================
+camera_update:
+    mov ax,[mario_x]           ; 1. screen_x = world_x - camera_x
+    sub ax,[camera_x]
+    cmp ax,160                 ; 2. only scroll past the middle
+    jle .leftwall
+    mov ax,[mario_x]
+    sub ax,160                 ;    new_camera
+    cmp ax,CAM_MAX             ; 3. limit to level width - 320
+    jle .lim
+    mov ax,CAM_MAX
+.lim:
+    cmp ax,[camera_x]          ; 4. never decrease
+    jle .leftwall
+    mov [camera_x],ax
+.leftwall:                     ; 5. invisible wall at the left edge
+    mov ax,[mario_x]
+    cmp ax,[camera_x]
+    jge .ret
+    mov ax,[camera_x]
+    mov [mario_x],ax
+    mov byte [mario_xf],0
+    mov word [mario_vx],0
+.ret:
+    ret
+
 stomp_test:                    ; CF=1 if Mario is moving down and his feet
     mov ax,[mario_vy]          ; were above the upper half of the enemy
     cmp ax,0
