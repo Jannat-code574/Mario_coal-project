@@ -313,6 +313,70 @@ kbd_isr:
     pop ax
     iret
 
+; ===========================================================================
+;  Game initialisation / level reset
+; ===========================================================================
+NewGame:
+init_game:
+    xor ax,ax
+    mov [score],ax
+    mov [score+2],ax
+    mov byte [coins],0
+    mov byte [lives],3
+    call reset_level
+    ret
+
+ResetLevel:
+reset_level:
+    call ResetMap
+    push es
+    push ds
+    pop es                     ; es = ds for string ops
+    mov di,entities            ; clear entity table
+    mov cx,MAX_ENT*E_SIZE
+    xor al,al
+    rep stosb
+    pop es
+
+    mov si,enemy_init          ; spawn enemies (dormant until near camera)
+.sp:
+    mov al,[si]
+    or al,al
+    jz .spdone
+    call alloc_entity
+    mov [di+E_TYPE],al
+    mov ax,[si+1]
+    mov [di+E_X],ax
+    mov ax,[si+3]
+    mov [di+E_Y],ax
+    mov byte [di+E_DIR],0FFh
+    mov byte [di+E_STATE],0
+    mov byte [di+E_TIMER],0
+    mov byte [di+E_ACT],0
+    add si,5
+    jmp .sp
+.spdone:
+    mov word [mario_x],MARIO_START_X
+    mov byte [mario_xf],0
+    mov word [mario_y],MARIO_START_Y
+    mov byte [mario_yf],0
+    xor ax,ax
+    mov [mario_vx],ax
+    mov [mario_vy],ax
+    mov [camera_x],ax
+    mov [invuln],ax
+    mov [stomp_chain],ax
+    mov [game_state],al
+    mov [dead],al
+    mov [space_prev],al
+    mov [on_ground],al
+    mov [facing],al
+    mov [sec_pending],al
+    mov byte [mario_hp],1
+    mov word [mario_h],16
+    mov word [time_left],CLOCK_START
+    ret
+
 alloc_entity:                  ; -> DI = free record, CF=1 if table full
     mov di,entities
     mov cx,MAX_ENT
@@ -378,6 +442,22 @@ game_frame:
     call enter_dying
 .ret:
     ret
+
+mario_die:                     ; Section 5.7: flag (1 = hop), handled at frame end
+    mov byte [dead],1
+    ret
+
+enter_dying:                   ; Section 5.8: Mario dies -> DYING state
+    mov al,[dead]
+    mov byte [dead],0
+    mov word [mario_vx],0
+    mov byte [on_ground],0
+    cmp al,2
+    je .pit                    ; pit: just keep falling
+    mov word [mario_vy],DEATH_HOP   ; enemy / clock: hop up first
+.pit:
+    mov al,ST_DYING
+    jmp set_state
 
 ; ===========================================================================
 ;  5.1  HERO FORMS & HEALTH      HP: 1 = Small (16x16), 2 = Super (16x32)
@@ -1937,6 +2017,212 @@ sd_paused:                     ; picture stays visible, clock and world frozen
     call present
     ret
 
+; ---- DYING (5.8): Mario hops and falls through the floor, no collisions -------
+su_dying:
+    inc word [state_timer]
+    mov ax,[mario_vy]
+    add ax,GRAVITY
+    cmp ax,MAX_FALL
+    jle .g
+    mov ax,MAX_FALL
+.g: mov [mario_vy],ax
+    mov si,mario_y
+    call add_vel
+    cmp word [mario_y],208     ; below the screen: animation finished
+    jge .done
+    cmp word [state_timer],120 ; safety limit
+    jb .r
+.done:
+    dec byte [lives]
+    jz .over
+    mov al,ST_LIFELOST
+    jmp set_state
+.over:
+    mov al,ST_GAMEOVER
+    jmp set_state
+.r: ret
+
+; ---- LIFE LOST: about 2 s, then the level restarts ---------------------------
+su_lifelost:
+    inc word [state_timer]
+    cmp word [state_timer],60
+    jb .r
+    call ResetLevel            ; map, enemies, clock, camera, Mario
+    mov al,ST_PLAYING
+    jmp set_state
+.r: ret
+
+sd_lifelost:
+    mov es,[backseg]
+    xor ax,ax
+    call fill_bb
+    mov word [sx],0
+    mov word [sy],0
+    TEXT s_worldbig,106,50,3,15
+    SPRITE 124,92,spr_small_stand,0
+    TEXT s_x,150,96,3,15
+    mov al,[lives]
+    xor ah,ah
+    xor dx,dx
+    mov bx,1
+    call draw_num
+    TEXT s_livesleft,120,140,2,10
+    call present
+    ret
+
+; ---- WIN SEQUENCE (5.11): slide down the pole, walk away, ~1 s each ------------
+enter_win:                     ; clock and controls are frozen by the state itself
+    mov al,ST_WIN
+    call set_state
+    mov byte [win_phase],0
+    mov ax,[flag_col]
+    mov cl,4
+    shl ax,cl
+    mov [mario_x],ax           ; snap onto the pole
+    mov byte [mario_xf],0
+    xor ax,ax
+    mov [mario_vx],ax
+    mov [mario_vy],ax
+    mov byte [on_ground],0
+    mov byte [facing],0
+    ret
+
+su_win:
+    cmp byte [win_phase],0
+    jne .walk
+    mov ax,[mario_y]
+    add ax,[mario_h]
+    cmp ax,GROUND_Y
+    jge .base
+    add word [mario_y],3       ; slide down 3 px per frame
+    mov ax,[mario_y]
+    add ax,[mario_h]
+    cmp ax,GROUND_Y
+    jle .r1
+    mov ax,GROUND_Y
+    sub ax,[mario_h]
+    mov [mario_y],ax
+.r1:
+    ret
+.base:
+    mov byte [win_phase],1
+    mov word [state_timer],0
+    mov byte [on_ground],1
+    mov word [mario_vx],0200h  ; run pose while walking
+    ret
+.walk:
+    add word [mario_x],2
+    inc word [state_timer]
+    cmp word [state_timer],30
+    jb .r2
+    call enter_complete
+.r2:
+    ret
+
+enter_complete:                ; time bonus: time left x 50, added after the flag points
+    mov ax,[score]
+    mov [lc_score],ax
+    mov ax,[score+2]
+    mov [lc_score+2],ax
+    mov ax,[time_left]
+    mov bx,50
+    mul bx
+    mov [lc_bonus],ax
+    call add_score
+    mov al,ST_COMPLETE
+    jmp set_state
+
+su_complete:
+    KEYEDGE SC_ENTER
+    jnc .r
+    jmp enter_title            ; completing the level gives no life
+.r: ret
+
+sd_complete:
+    mov es,[backseg]
+    xor ax,ax
+    call fill_bb
+    mov word [sx],0
+    mov word [sy],0
+    BOX 20,12,280,176,0,14
+    TEXT s_lc,100,24,2,14
+    TEXT s_score,40,58,2,15
+    mov word [txt_x],140
+    mov ax,[lc_score]
+    mov dx,[lc_score+2]
+    mov bx,6
+    call draw_num
+    TEXT s_coins,40,80,2,15
+    TEXT s_x,140,80,2,15
+    mov al,[coins]
+    xor ah,ah
+    xor dx,dx
+    mov bx,2
+    call draw_num
+    TEXT s_lc_time,40,102,2,15
+    mov word [txt_x],140
+    mov ax,[time_left]
+    xor dx,dx
+    mov bx,3
+    call draw_num
+    mov si,s_timesx
+    call DrawText
+    mov ax,[lc_bonus]
+    xor dx,dx
+    mov bx,5
+    call draw_num
+    TEXT s_bonus,40,124,2,10
+    mov word [txt_x],140
+    mov ax,[lc_bonus]
+    xor dx,dx
+    mov bx,5
+    call draw_num
+    TEXT s_final,40,150,2,14
+    mov word [txt_x],140
+    mov ax,[score]
+    mov dx,[score+2]
+    mov bx,6
+    call draw_num
+    TEXT s_enter,114,174,1,7
+    call present
+    ret
+
+; ---- GAME OVER -----------------------------------------------------------------
+su_gameover:
+    KEYEDGE SC_ENTER
+    jnc .r
+    jmp enter_title
+.r: ret
+
+sd_gameover:
+    mov es,[backseg]
+    xor ax,ax
+    call fill_bb
+    mov word [sx],0
+    mov word [sy],0
+    TEXT s_go,88,40,4,12
+    TEXT s_gofinal,60,100,2,15
+    mov word [txt_x],168
+    mov ax,[score]
+    mov dx,[score+2]
+    mov bx,6
+    call draw_num
+    TEXT s_gocoins,60,124,2,15
+    mov word [txt_x],168
+    mov al,[coins]
+    xor ah,ah
+    xor dx,dx
+    mov bx,2
+    call draw_num
+    TEXT s_gotime,60,148,2,15
+    mov word [txt_x],168
+    mov ax,[time_left]
+    xor dx,dx
+    mov bx,3
+    call draw_num
+    TEXT s_gotitle,110,180,1,7
+    call present
+    ret
 
 ;--------------------------------------------------------------------------
 ; MODULE 10  RectOverlap : CF=1 if the rectangles stored in ro_* overlap
