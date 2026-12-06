@@ -162,7 +162,9 @@ start:
     mov bx,0FA0h               ; 64000 bytes = 4000 paragraphs
     mov ah,48h
     int 21h
-    jc no_memory
+    jnc .memok
+    jmp no_memory
+.memok:
     mov [backseg],ax
 
     mov ax,0013h               ; VGA 320x200x256
