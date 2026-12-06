@@ -327,6 +327,36 @@ alloc_entity:                  ; -> DI = free record, CF=1 if table full
     ret
 
 ; ===========================================================================
+;  5.1  HERO FORMS & HEALTH      HP: 1 = Small (16x16), 2 = Super (16x32)
+;       Feet stay fixed when the form changes: y_top = y_feet - height
+; ===========================================================================
+set_super:
+    cmp byte [mario_hp],2
+    je .r
+    mov byte [mario_hp],2
+    mov word [mario_h],32
+    sub word [mario_y],16
+.r: ret
+
+set_small:
+    mov byte [mario_hp],1
+    mov word [mario_h],16
+    add word [mario_y],16
+    ret
+
+hurt_mario:                    ; enemy touched Mario from the side
+    cmp word [invuln],0
+    jne .r                     ; blinking: nothing happens
+    cmp byte [mario_hp],2
+    jne .die
+    call set_small             ; Super -> Small, 2 s invulnerability
+    mov word [invuln],INVULN_FRAMES
+.r: ret
+.die:
+    call mario_die             ; Small -> dies
+    ret
+
+; ===========================================================================
 ;  5.2  MOVEMENT & PHYSICS
 ; ===========================================================================
 update_hspeed:
@@ -635,6 +665,135 @@ camera_update:
     mov [mario_x],ax
     mov byte [mario_xf],0
     mov word [mario_vx],0
+.ret:
+    ret
+
+; ---- blocks hit from below (head hit, 5.4 / 5.6) -----------------------------
+hit_block:
+    mov bx,[last_tile_ofs]
+    cmp bx,0FFFFh
+    je .ret
+    mov al,[level_work+bx]
+    cmp al,'?'
+    je .coin
+    cmp al,'M'
+    je .mush
+    cmp al,'B'
+    je .brick
+.ret:
+    ret
+.coin:                         ; "?" block: coin, +200, block becomes empty
+    mov byte [level_work+bx],'U'
+    mov ax,200
+    call add_score
+    call add_coin
+    ret
+.mush:                         ; mushroom block
+    mov byte [level_work+bx],'U'
+    call spawn_mushroom
+    ret
+.brick:                        ; only Super Mario breaks bricks (+50)
+    cmp byte [mario_hp],2
+    jb .ret                    ; Small: just a bump, no points
+    mov byte [level_work+bx],'.'
+    mov ax,50
+    call add_score
+    ret
+
+spawn_mushroom:                ; BX = tile offset of the block
+    mov ax,bx
+    xor dx,dx
+    mov cx,MAP_W
+    div cx                     ; AX = row, DX = column
+    push ax
+    push dx
+    call alloc_entity
+    pop dx
+    pop ax
+    jc .ret
+    mov cl,4
+    shl dx,cl
+    mov [di+E_X],dx
+    dec ax
+    shl ax,cl
+    mov [di+E_Y],ax            ; sits on top of the block
+    mov byte [di+E_TYPE],ET_MUSH
+    mov byte [di+E_DIR],1
+    mov byte [di+E_STATE],0
+    mov byte [di+E_TIMER],0
+    mov byte [di+E_ACT],1
+.ret:
+    ret
+
+; ---- coins lying in the map + flag pole (tiles overlapped by hitbox) ------------
+collect_tiles:
+    cmp word [mario_y],MAP_H*16
+    jl .inmap
+    ret
+.inmap:
+    mov cl,4
+    mov ax,[mario_x]
+    add ax,HB_L
+    shr ax,cl
+    mov [t_c0],ax
+    mov ax,[mario_x]
+    add ax,HB_R
+    shr ax,cl
+    cmp ax,MAP_W-1
+    jbe .c1
+    mov ax,MAP_W-1
+.c1:
+    mov [t_c1],ax
+    mov ax,[mario_y]
+    test ax,ax
+    jns .r0
+    xor ax,ax
+.r0:
+    shr ax,cl
+    mov [t_r],ax
+    mov ax,[mario_y]
+    add ax,[mario_h]
+    dec ax
+    cmp ax,MAP_H*16-1
+    jle .r1
+    mov ax,MAP_H*16-1
+.r1:
+    test ax,ax
+    js .ret
+    shr ax,cl
+    mov [t_r1],ax
+.rowl:
+    mov dx,[t_c0]
+.coll:
+    mov ax,[t_r]
+    mov bx,MAP_W
+    push dx
+    mul bx
+    pop dx
+    add ax,dx
+    mov bx,ax
+    mov al,[level_work+bx]
+    cmp al,'C'
+    jne .notcoin
+    mov byte [level_work+bx],'.'    ; coin disappears from the working map
+    mov ax,200
+    call add_score
+    call add_coin
+    jmp .nextc
+.notcoin:
+    cmp al,'F'
+    jne .nextc
+    mov [flag_col],dx
+    call touch_flag
+    ret
+.nextc:
+    inc dx
+    cmp dx,[t_c1]
+    jbe .coll
+    inc word [t_r]
+    mov ax,[t_r]
+    cmp ax,[t_r1]
+    jbe .rowl
 .ret:
     ret
 
