@@ -668,6 +668,72 @@ camera_update:
 .ret:
     ret
 
+; ===========================================================================
+;  5.4  SCORING
+; ===========================================================================
+add_score:                     ; AX = points, clamp at 999,999 (000F423Fh)
+    add [score],ax
+    adc word [score+2],0
+    cmp word [score+2],0Fh
+    jb .ok
+    ja .clamp
+    cmp word [score],423Fh
+    jbe .ok
+.clamp:
+    mov word [score+2],0Fh
+    mov word [score],423Fh
+.ok:
+    ret
+
+add_coin:                      ; 100 coins = +1 life, counter back to 0
+    inc byte [coins]
+    cmp byte [coins],100
+    jb .r
+    mov byte [coins],0
+    inc byte [lives]
+.r: ret
+
+stomp_points:                  ; next value of the stomp chain table
+    mov bx,[stomp_chain]
+    cmp bx,10
+    jae .oneup
+    shl bx,1
+    mov ax,[stomp_table+bx]
+    call add_score
+    jmp .inc
+.oneup:
+    inc byte [lives]           ; 11th stomp onwards = 1-UP
+.inc:
+    cmp word [stomp_chain],10
+    jae .r
+    inc word [stomp_chain]
+.r: ret
+
+touch_flag:                    ; flag pole: points depend on feet row
+    mov ax,[mario_y]
+    add ax,[mario_h]
+    dec ax
+    mov cl,4
+    shr ax,cl                  ; map row of Mario's feet
+    dec ax                     ; spec row (pole bottom = ground level = 8)
+    mov bx,5000
+    cmp ax,3
+    jle .p                     ; rows 2-3 (top)
+    mov bx,2000
+    cmp ax,4
+    je .p
+    mov bx,800
+    cmp ax,5
+    je .p
+    mov bx,400
+    cmp ax,7
+    jle .p                     ; rows 6-7
+    mov bx,100                 ; row 8 (bottom)
+.p: mov ax,bx
+    call add_score
+    call enter_win             ; freeze clock + controls, start 5.11 sequence
+    ret
+
 ; ---- blocks hit from below (head hit, 5.4 / 5.6) -----------------------------
 hit_block:
     mov bx,[last_tile_ofs]
@@ -1486,6 +1552,186 @@ draw_mario:                    ; pose: jump in the air, run when moving, else st
     call DrawSprite
     ret
 
+; ===========================================================================
+;  MODULE 13  HUD, numbers and text (3x5 bitmap font, scalable)
+; ===========================================================================
+;--------------------------------------------------------------------------
+; draw_hud : top 16-pixel strip (spec 5.14): SCORE COINS WORLD TIME LIVES HEALTH
+; in/out  : none            destroys: AX BX CX DX SI
+;--------------------------------------------------------------------------
+draw_hud:
+    mov word [sx],0
+    mov word [sy],0
+    xor ax,ax                  ; black bar
+    xor bx,bx
+    mov cx,SCR_W
+    mov dx,HUD_BAR
+    mov byte [color],0
+    call draw_rect
+    TEXT s_score,8,2,1,15
+    TEXT s_coins,72,2,1,15
+    TEXT s_world,130,2,1,15
+    TEXT s_time,190,2,1,15
+    TEXT s_lives,240,2,1,15
+    TEXT s_health,280,2,1,15
+    mov byte [color],14        ; values in yellow
+    mov word [txt_y],9
+    mov word [txt_sc],1
+    mov word [txt_x],8         ; score: 6 digits, 32-bit
+    mov ax,[score]
+    mov dx,[score+2]
+    mov bx,6
+    call draw_num
+    TEXT s_x,72,9,1,14         ; coins: x + 2 digits
+    mov al,[coins]
+    xor ah,ah
+    xor dx,dx
+    mov bx,2
+    call draw_num
+    TEXT s_w11,130,9,1,14      ; world 1-1
+    mov word [txt_x],190       ; time: 3 digits
+    mov ax,[time_left]
+    xor dx,dx
+    mov bx,3
+    call draw_num
+    TEXT s_x,240,9,1,14        ; lives: x + number
+    mov al,[lives]
+    xor ah,ah
+    xor dx,dx
+    mov bx,2
+    call draw_num
+    RR 280,9,7,6,12            ; heart 1 (HP >= 1 always)
+    mov byte [color],8         ; heart 2: filled only when Super
+    cmp byte [mario_hp],2
+    jb .h2
+    mov byte [color],12
+.h2:
+    mov ax,290
+    mov bx,9
+    mov cx,7
+    mov dx,6
+    call draw_rect
+    ret
+
+;--------------------------------------------------------------------------
+; draw_num : decimal number, repeated division by 10 (remainders pushed on
+;            the stack, popped in reverse order)
+; in  : DX:AX = 32-bit value, BX = number of digits (zero padded)
+;       [txt_x],[txt_y],[txt_sc],[color]      out: [txt_x] moved past the number
+; destroys: AX BX CX DX
+;--------------------------------------------------------------------------
+draw_num:
+    mov [nd],bx
+    mov cx,bx
+.div:
+    push cx
+    mov bx,10
+    mov cx,ax                  ; 32-bit / 10 with two 16-bit divisions
+    mov ax,dx
+    xor dx,dx
+    div bx
+    xchg ax,cx
+    div bx
+    mov bx,dx                  ; digit
+    mov dx,cx                  ; DX:AX = quotient
+    pop cx
+    push bx
+    loop .div
+    mov cx,[nd]
+.show:
+    pop ax
+    add al,'0'
+    call DrawChar
+    mov ax,[txt_sc]
+    add ax,ax
+    add ax,ax
+    add [txt_x],ax             ; advance 4*scale pixels
+    loop .show
+    ret
+
+;--------------------------------------------------------------------------
+; DrawChar : one character of the 3x5 font (upper case, digits, - . : ! + = >)
+; in  : AL = ASCII, [txt_x],[txt_y] position, [txt_sc] scale, [color] colour
+; destroys: nothing
+;--------------------------------------------------------------------------
+DrawChar:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    sub al,32
+    jb .blank
+    cmp al,58
+    jbe .ok
+.blank:
+    xor al,al
+.ok:
+    mov bl,5
+    mul bl
+    mov si,ax
+    add si,font5
+    mov word [dc_row],0
+.row:
+    mov al,[si]
+    mov [dc_bits],al
+    inc si
+    mov word [dc_col],0
+.col:
+    mov cl,[dc_col]
+    mov al,4
+    shr al,cl
+    test byte [dc_bits],al
+    jz .skip
+    mov ax,[dc_col]
+    mul word [txt_sc]
+    add ax,[txt_x]
+    push ax
+    mov ax,[dc_row]
+    mul word [txt_sc]
+    add ax,[txt_y]
+    mov bx,ax
+    pop ax
+    mov cx,[txt_sc]
+    mov dx,cx
+    call draw_rect
+.skip:
+    inc word [dc_col]
+    cmp word [dc_col],3
+    jb .col
+    inc word [dc_row]
+    cmp word [dc_row],5
+    jb .row
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+;--------------------------------------------------------------------------
+; DrawText : zero-terminated string
+; in  : SI = string, [txt_x],[txt_y],[txt_sc],[color]
+; out : [txt_x] moved past the text        destroys: nothing
+;--------------------------------------------------------------------------
+DrawText:
+    push ax
+    push si
+.n: mov al,[si]
+    inc si
+    or al,al
+    jz .d
+    call DrawChar
+    mov ax,[txt_sc]
+    add ax,ax
+    add ax,ax
+    add [txt_x],ax
+    jmp .n
+.d: pop si
+    pop ax
+    ret
+
+; ===========================================================================
 
 ;--------------------------------------------------------------------------
 ; MODULE 10  RectOverlap : CF=1 if the rectangles stored in ro_* overlap
@@ -1756,6 +2002,97 @@ wait_retrace:
 msg_nomem   db 'Not enough memory$'
 solid_set   db 'G','B','?','M','U','P','S'
 stomp_table dw 100,200,400,500,800,1000,2000,4000,5000,8000
+
+font5:                        ; 3x5 glyphs for ASCII 32..90, one byte per row (bits 2..0)
+    db 0,0,0,0,0   ; ' '
+    db 2,2,2,0,2   ; '!'
+    db 0,0,0,0,0   ; '"'
+    db 0,0,0,0,0   ; '#'
+    db 0,0,0,0,0   ; '$'
+    db 0,0,0,0,0   ; '%'
+    db 0,0,0,0,0   ; '&'
+    db 0,0,0,0,0   ; '''
+    db 0,0,0,0,0   ; '('
+    db 0,0,0,0,0   ; ')'
+    db 0,0,0,0,0   ; '*'
+    db 0,2,7,2,0   ; '+'
+    db 0,0,0,0,0   ; ','
+    db 0,0,7,0,0   ; '-'
+    db 0,0,0,0,2   ; '.'
+    db 0,0,0,0,0   ; '/'
+    db 7,5,5,5,7   ; '0'
+    db 2,6,2,2,7   ; '1'
+    db 7,1,7,4,7   ; '2'
+    db 7,1,7,1,7   ; '3'
+    db 5,5,7,1,1   ; '4'
+    db 7,4,7,1,7   ; '5'
+    db 7,4,7,5,7   ; '6'
+    db 7,1,1,1,1   ; '7'
+    db 7,5,7,5,7   ; '8'
+    db 7,5,7,1,7   ; '9'
+    db 0,2,0,2,0   ; ':'
+    db 0,0,0,0,0   ; ';'
+    db 0,0,0,0,0   ; '<'
+    db 0,7,0,7,0   ; '='
+    db 4,2,1,2,4   ; '>'
+    db 0,0,0,0,0   ; '?'
+    db 0,0,0,0,0   ; '@'
+    db 2,5,7,5,5   ; 'A'
+    db 6,5,6,5,6   ; 'B'
+    db 3,4,4,4,3   ; 'C'
+    db 6,5,5,5,6   ; 'D'
+    db 7,4,6,4,7   ; 'E'
+    db 7,4,6,4,4   ; 'F'
+    db 3,4,5,5,3   ; 'G'
+    db 5,5,7,5,5   ; 'H'
+    db 7,2,2,2,7   ; 'I'
+    db 1,1,1,5,2   ; 'J'
+    db 5,5,6,5,5   ; 'K'
+    db 4,4,4,4,7   ; 'L'
+    db 5,7,7,5,5   ; 'M'
+    db 6,5,5,5,5   ; 'N'
+    db 2,5,5,5,2   ; 'O'
+    db 6,5,6,4,4   ; 'P'
+    db 2,5,5,6,3   ; 'Q'
+    db 6,5,6,5,5   ; 'R'
+    db 3,4,2,1,6   ; 'S'
+    db 7,2,2,2,2   ; 'T'
+    db 5,5,5,5,7   ; 'U'
+    db 5,5,5,5,2   ; 'V'
+    db 5,5,7,7,5   ; 'W'
+    db 5,5,2,5,5   ; 'X'
+    db 5,5,2,2,2   ; 'Y'
+    db 7,1,2,4,7   ; 'Z'
+
+s_score     db 'SCORE',0
+s_coins     db 'COINS',0
+s_world     db 'WORLD',0
+s_time      db 'TIME',0
+s_lives     db 'LIVES',0
+s_health    db 'HEALTH',0
+s_x         db 'X',0
+s_w11       db '1-1',0
+s_title     db 'SUPER MARIO',0
+s_sub       db 'EL2003 PROJECT',0
+s_start     db 'START',0
+s_exit      db 'EXIT',0
+s_arrow     db '>',0
+s_help      db 'UP DOWN MOVE   ENTER SELECT',0
+s_paused    db 'PAUSED',0
+s_resume    db 'PRESS P TO RESUME',0
+s_worldbig  db 'WORLD 1-1',0
+s_livesleft db 'LIVES LEFT',0
+s_lc        db 'LEVEL COMPLETE!',0
+s_lc_time   db 'TIME LEFT',0
+s_timesx    db ' X 50 = ',0
+s_bonus     db '+ BONUS',0
+s_final     db 'FINAL SCORE',0
+s_enter     db 'PRESS ENTER TO CONTINUE',0
+s_go        db 'GAME OVER',0
+s_gofinal   db 'FINAL SCORE:',0
+s_gocoins   db 'COINS:',0
+s_gotime    db 'TIME:',0
+s_gotitle   db 'PRESS ENTER FOR THE TITLE',0
 
 %include "SPRITES.INC"
 
