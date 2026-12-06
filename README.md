@@ -1,4 +1,4 @@
-# Super Mario Engine (EL2003 COAL Semester Project)
+# Super Mario Engine (COAL Semester Project)
 
 A 16-bit side-scrolling platform game written in x86 assembly (NASM) for DOS, run in DOSBox.
 VGA mode 13h (320x200, 256 colours), one 60 x 12 tile level, Small/Super Mario, Goombas, Koopas and shells.
@@ -49,7 +49,6 @@ PLAYING and PAUSED; Esc returns to TITLE. A death goes to DYING, then LIFE LOST 
 Touching the flag pole goes to WIN SEQUENCE, then LEVEL COMPLETE. Enter on the end screens returns to TITLE.
 EXIT (from the title) restores the keyboard and timer vectors and the timer rate, returns to text mode and ends.
 
-## Deviations from the manual
 
 * Physics constants were tuned (friction, gravity, maximum fall speed, jump speed differ from Appendix A.5);
   the checks of Section 5.2 still apply.
