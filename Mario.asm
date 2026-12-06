@@ -737,6 +737,264 @@ enemy_fall:                    ; CF=1 standing on ground, CF=0 fell this frame
     stc
     ret
 
+walker_update:                 ; goomba 0.5 px/f, koopa 0.75 px/f, mushroom 1 px/f
+    call enemy_fall
+    jnc .ret
+    mov al,[frame_ctr]
+    mov bl,[si+E_TYPE]
+    cmp bl,ET_GOOMBA
+    jne .notg
+    test al,1
+    jnz .ret
+    jmp .move
+.notg:
+    cmp bl,ET_KOOPA
+    jne .move
+    and al,3
+    cmp al,3
+    je .ret
+.move:
+    mov al,[si+E_DIR]
+    cbw
+    add [si+E_X],ax
+    mov bx,[si+E_Y]            ; wall in front (mid-height probe)?
+    add bx,8
+    mov ax,[si+E_X]
+    cmp byte [si+E_DIR],0
+    jl .front
+    add ax,15
+.front:
+    call tile_at
+    call is_solid
+    jc .turn
+    cmp byte [si+E_TYPE],ET_KOOPA
+    jne .blk
+    mov bx,[si+E_Y]            ; Koopa turns at platform edges
+    add bx,16
+    mov ax,[si+E_X]
+    cmp byte [si+E_DIR],0
+    jl .ef
+    add ax,15
+.ef:
+    call tile_at
+    call is_solid
+    jnc .turn
+.blk:
+    cmp byte [si+E_TYPE],ET_MUSH
+    je .ret
+    call enemy_block_check     ; other enemy right in front?
+    jnc .ret
+.turn:
+    mov al,[si+E_DIR]
+    cbw
+    sub [si+E_X],ax            ; undo the step, walk the other way
+    neg byte [si+E_DIR]
+.ret:
+    ret
+
+enemy_block_check:             ; CF=1 if another ground enemy is just ahead
+    push di
+    push cx
+    mov di,entities
+    mov cx,MAX_ENT
+.l:
+    cmp di,si
+    je .n
+    mov al,[di+E_TYPE]
+    cmp al,ET_GOOMBA
+    je .t
+    cmp al,ET_KOOPA
+    je .t
+    cmp al,ET_SHELL
+    jne .n
+.t:
+    cmp byte [di+E_ACT],0
+    je .n
+    mov ax,[di+E_X]
+    sub ax,[si+E_X]
+    cmp byte [si+E_DIR],0
+    jge .right
+    neg ax
+.right:
+    cmp ax,0
+    jle .n
+    cmp ax,16
+    jg .n
+    mov ax,[di+E_Y]
+    sub ax,[si+E_Y]
+    call abs_ax
+    cmp ax,16
+    jge .n
+    stc
+    jmp .out
+.n:
+    add di,E_SIZE
+    loop .l
+    clc
+.out:
+    pop cx
+    pop di
+    ret
+
+shell_update:                  ; stationary shell just falls; sliding = 3 px/f
+    cmp byte [si+E_TIMER],0
+    je .nt
+    dec byte [si+E_TIMER]
+.nt:
+    call enemy_fall
+    jnc .ret
+    cmp byte [si+E_STATE],0
+    je .ret
+    mov al,[si+E_DIR]
+    cbw
+    mov bx,ax
+    shl ax,1
+    add ax,bx                  ; +-3
+    add [si+E_X],ax
+    push ax
+    mov bx,[si+E_Y]
+    add bx,8
+    mov ax,[si+E_X]
+    cmp byte [si+E_DIR],0
+    jl .f
+    add ax,15
+.f: call tile_at
+    call is_solid
+    pop ax
+    jnc .hit
+    sub [si+E_X],ax            ; bounce off the wall
+    neg byte [si+E_DIR]
+.hit:
+    call shell_hit_enemies
+.ret:
+    ret
+
+shell_hit_enemies:             ; sliding shell removes every Goomba/Koopa it touches
+    mov di,entities
+    mov cx,MAX_ENT
+.l:
+    cmp di,si
+    je .n
+    mov al,[di+E_TYPE]
+    cmp al,ET_GOOMBA
+    je .chk
+    cmp al,ET_KOOPA
+    jne .n
+.chk:
+    cmp byte [di+E_ACT],0
+    je .n
+    mov ax,[di+E_X]
+    sub ax,[si+E_X]
+    call abs_ax
+    cmp ax,16
+    jge .n
+    mov ax,[di+E_Y]
+    sub ax,[si+E_Y]
+    call abs_ax
+    cmp ax,16
+    jge .n
+    mov byte [di+E_TYPE],0
+    mov ax,500                 ; +500 for every enemy the shell hits
+    call add_score
+.n:
+    add di,E_SIZE
+    loop .l
+    ret
+
+; ===========================================================================
+;  5.6  COLLISION OUTCOMES (Mario's rectangle vs. each entity's rectangle)
+;       Mario: x+2..x+13, y..y+h-1        Entity: x..x+15, y..y+15
+; ===========================================================================
+mario_enemy_collisions:
+    mov si,entities
+    mov cx,MAX_ENT
+.l:
+    cmp byte [si+E_TYPE],0
+    je .n
+    cmp byte [si+E_ACT],0
+    je .n
+    push cx
+    call mario_vs_entity
+    pop cx
+.n:
+    add si,E_SIZE
+    loop .l
+    ret
+
+mario_vs_entity:               ; SI = entity
+    mov ax,[mario_x]           ; Mario rectangle (hitbox)
+    add ax,HB_L
+    mov [ro_l1],ax
+    add ax,HB_R-HB_L
+    mov [ro_r1],ax
+    mov ax,[mario_y]
+    mov [ro_t1],ax
+    add ax,[mario_h]
+    dec ax
+    mov [ro_b1],ax
+    mov ax,[si+E_X]            ; entity rectangle 16x16
+    mov [ro_l2],ax
+    add ax,15
+    mov [ro_r2],ax
+    mov ax,[si+E_Y]
+    mov [ro_t2],ax
+    add ax,15
+    mov [ro_b2],ax
+    call RectOverlap
+    jnc .no
+    ; ---- rectangles overlap ----
+    mov al,[si+E_TYPE]
+    cmp al,ET_MUSH
+    je .mush
+    cmp al,ET_FLAT
+    je .no                     ; squashed goomba is harmless
+    cmp al,ET_SHELL
+    je .shell
+    call stomp_test            ; goomba / koopa
+    jnc .side
+    cmp byte [si+E_TYPE],ET_KOOPA
+    je .kstomp
+    mov byte [si+E_TYPE],ET_FLAT      ; goomba: flattened for ~1 s
+    mov byte [si+E_TIMER],30
+    jmp .pts
+.kstomp:                       ; koopa becomes a stationary shell
+    mov byte [si+E_TYPE],ET_SHELL
+    mov byte [si+E_STATE],0
+    mov byte [si+E_TIMER],8
+.pts:
+    call stomp_points
+    call mario_bounce
+    jmp .no
+.mush:                         ; +1000, Small becomes Super
+    mov byte [si+E_TYPE],0
+    mov ax,1000
+    call add_score
+    call set_super
+    jmp .no
+.shell:
+    cmp byte [si+E_TIMER],0
+    jne .no                    ; just kicked / just created: ignores Mario
+    cmp byte [si+E_STATE],0
+    jne .sliding
+    call stomp_test            ; stationary: touch or stomp kicks it
+    jnc .kick
+    call mario_bounce
+.kick:
+    call kick_shell
+    jmp .no
+.sliding:
+    call stomp_test
+    jnc .side                  ; side contact with a moving shell hurts
+    mov byte [si+E_STATE],0    ; stomping stops it, chain points
+    mov byte [si+E_TIMER],8
+    call stomp_points
+    call mario_bounce
+    jmp .no
+.side:
+    call hurt_mario
+.no:
+    ret
+
 stomp_test:                    ; CF=1 if Mario is moving down and his feet
     mov ax,[mario_vy]          ; were above the upper half of the enemy
     cmp ax,0
@@ -752,6 +1010,27 @@ stomp_test:                    ; CF=1 if Mario is moving down and his feet
     clc
     ret
 
+mario_bounce:                  ; higher bounce while Space is held
+    mov ax,BOUNCE_LO
+    cmp byte [key_space],0
+    je .s
+    mov ax,BOUNCE_HI
+.s: mov [mario_vy],ax
+    mov byte [mario_yf],0
+    mov byte [on_ground],0
+    ret
+
+kick_shell:                    ; +400, slides away from Mario
+    mov byte [si+E_STATE],1
+    mov byte [si+E_TIMER],8    ; ~8 frames ignoring Mario
+    mov byte [si+E_DIR],1
+    mov ax,[mario_x]
+    cmp ax,[si+E_X]
+    jl .r
+    mov byte [si+E_DIR],0FFh
+.r: mov ax,400
+    call add_score
+    ret
 
 ; ===========================================================================
 ;  Rendering (placeholder rectangles - swap in your sprites here)
