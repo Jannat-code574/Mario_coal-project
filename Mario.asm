@@ -311,6 +311,102 @@ kbd_isr:
     pop ax
     iret
 
+; ===========================================================================
+;  5.2  MOVEMENT & PHYSICS
+; ===========================================================================
+update_hspeed:
+    xor bx,bx                  ; bx = wanted direction (-1, 0, +1)
+    cmp byte [key_right],0
+    je .r0
+    inc bx
+    mov byte [facing],0
+.r0:
+    cmp byte [key_left],0
+    je .l0
+    dec bx
+    mov byte [facing],1
+.l0:
+    mov ax,[mario_vx]
+    mov cx,WALK_MAX
+    cmp byte [key_run],0
+    je .m
+    mov cx,RUN_MAX
+.m:
+    cmp bx,0
+    je .friction
+    jg .goright
+    cmp ax,0                   ; --- Left held
+    jle .accl
+    sub ax,BRAKE               ; still moving right: brake
+    jmp .store
+.accl:
+    sub ax,ACCEL
+    neg cx
+    cmp ax,cx
+    jge .store
+    mov ax,cx
+    jmp .store
+.goright:                      ; --- Right held
+    cmp ax,0
+    jge .accr
+    add ax,BRAKE
+    jmp .store
+.accr:
+    add ax,ACCEL
+    cmp ax,cx
+    jle .store
+    mov ax,cx
+    jmp .store
+.friction:                     ; --- nothing held
+    cmp ax,0
+    je .store
+    jl .fneg
+    sub ax,FRICTION
+    jge .store
+    xor ax,ax
+    jmp .store
+.fneg:
+    add ax,FRICTION
+    jle .store
+    xor ax,ax
+.store:
+    mov [mario_vx],ax
+    ret
+
+update_vspeed:
+    mov al,[key_space]
+    mov ah,[space_prev]
+    mov [space_prev],al
+    cmp al,0
+    je .release
+    cmp ah,0
+    jne .grav                  ; held, not a new press
+    cmp byte [on_ground],0
+    je .grav                   ; no double jump
+    mov word [mario_vy],JUMP_V
+    mov byte [on_ground],0
+    jmp .grav
+.release:                      ; variable jump height
+    cmp word [mario_vy],JUMP_CUT
+    jge .grav
+    mov word [mario_vy],JUMP_CUT
+.grav:
+    mov ax,[mario_vy]
+    add ax,GRAVITY
+    cmp ax,MAX_FALL
+    jle .st
+    mov ax,MAX_FALL
+.st:
+    mov [mario_vy],ax
+    ret
+
+add_vel:                       ; SI -> (word whole, byte frac); AX = signed 8.8
+    add [si+2],al              ; fraction
+    mov al,ah
+    cbw                        ; AX = sign-extended whole part (flags kept)
+    adc [si],ax                ; whole += whole_vel + carry
+    ret
+
 ; ---- map access --------------------------------------------------------------
 GetTile:
 tile_at:                       ; AX = world x, BX = world y -> AL = tile char
