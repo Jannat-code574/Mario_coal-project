@@ -407,6 +407,131 @@ add_vel:                       ; SI -> (word whole, byte frac); AX = signed 8.8
     adc [si],ax                ; whole += whole_vel + carry
     ret
 
+; ---- horizontal movement vs. tiles -----------------------------------------
+resolve_x:
+    cmp word [mario_x],LEVEL_PX-16   ; right end of the level
+    jle .tiles
+    mov word [mario_x],LEVEL_PX-16
+    mov byte [mario_xf],0
+    mov word [mario_vx],0
+.tiles:
+    mov ax,[mario_vx]
+    cmp ax,0
+    jg .right
+    jl .left
+    ret
+.right:
+    mov ax,[mario_x]
+    add ax,HB_R
+    call probe_column
+    jnc .ret
+    mov cl,4
+    shr ax,cl                  ; tile column hit
+    shl ax,cl
+    sub ax,HB_R+1              ; hitbox right edge touches tile's left edge
+    mov [mario_x],ax
+    mov byte [mario_xf],0
+    mov word [mario_vx],0
+.ret:
+    ret
+.left:
+    mov ax,[mario_x]
+    add ax,HB_L
+    call probe_column
+    jnc .ret
+    mov cl,4
+    shr ax,cl
+    inc ax
+    shl ax,cl                  ; right edge of that tile
+    sub ax,HB_L
+    mov [mario_x],ax
+    mov byte [mario_xf],0
+    mov word [mario_vx],0
+    ret
+
+probe_column:                  ; AX = world x; CF=1 if solid at top/middle/feet
+    push bx                    ; (AX is returned unchanged)
+    mov [pc_x],ax
+    mov bx,[mario_y]
+    call tile_at
+    call is_solid
+    jc .out
+    mov ax,[pc_x]
+    mov bx,[mario_y]
+    add bx,15
+    call tile_at
+    call is_solid
+    jc .out
+    mov ax,[pc_x]
+    mov bx,[mario_y]
+    add bx,[mario_h]
+    dec bx
+    call tile_at
+    call is_solid
+.out:
+    mov ax,[pc_x]              ; mov does not touch the carry flag
+    pop bx
+    ret
+
+; ---- vertical movement vs. tiles (5.6: head hits / feet reach a tile) ------
+resolve_y:
+    mov byte [on_ground],0
+    cmp word [mario_vy],0
+    jl .rising
+    mov ax,[mario_x]           ; falling: tile below the feet?
+    add ax,HB_L
+    mov bx,[mario_y]
+    add bx,[mario_h]
+    call tile_at
+    call is_solid
+    jc .land
+    mov ax,[mario_x]
+    add ax,HB_R
+    call tile_at
+    call is_solid
+    jc .land
+    ret
+.land:                         ; stand on top of the tile
+    mov cl,4
+    shr bx,cl
+    shl bx,cl
+    sub bx,[mario_h]
+    mov [mario_y],bx
+    mov byte [mario_yf],0
+    mov word [mario_vy],0
+    mov byte [on_ground],1
+    mov word [stomp_chain],0   ; landing on solid ground resets the chain
+    ret
+.rising:
+    mov bx,[mario_y]           ; head probes: centre, left, right
+    mov ax,[mario_x]
+    add ax,8
+    call tile_at
+    call is_solid
+    jc .bump
+    mov ax,[mario_x]
+    add ax,HB_L
+    call tile_at
+    call is_solid
+    jc .bump
+    mov ax,[mario_x]
+    add ax,HB_R
+    call tile_at
+    call is_solid
+    jc .bump
+    ret
+.bump:
+    mov bx,[mario_y]
+    mov cl,4
+    shr bx,cl
+    inc bx
+    shl bx,cl                  ; just below the tile
+    mov [mario_y],bx
+    mov byte [mario_yf],0
+    mov word [mario_vy],0
+    call hit_block             ; uses [last_tile_ofs] of the tile that was hit
+    ret
+
 ; ---- map access --------------------------------------------------------------
 GetTile:
 tile_at:                       ; AX = world x, BX = world y -> AL = tile char
@@ -469,6 +594,21 @@ abs_ax:
     jns .r
     neg ax
 .r: ret
+
+stomp_test:                    ; CF=1 if Mario is moving down and his feet
+    mov ax,[mario_vy]          ; were above the upper half of the enemy
+    cmp ax,0
+    jle .no
+    mov ax,[prev_feet]
+    mov bx,[si+E_Y]
+    add bx,8
+    cmp ax,bx
+    jg .no
+    stc
+    ret
+.no:
+    clc
+    ret
 
 
 ; ===========================================================================
@@ -764,6 +904,31 @@ draw_mario:                    ; pose: jump in the air, run when moving, else st
     push ax
     push word [spr_flags]
     call DrawSprite
+    ret
+
+
+;--------------------------------------------------------------------------
+; MODULE 10  RectOverlap : CF=1 if the rectangles stored in ro_* overlap
+; in : ro_l1 ro_t1 ro_r1 ro_b1 (rect 1), ro_l2 ro_t2 ro_r2 ro_b2 (rect 2), inclusive
+; destroys: AX
+;--------------------------------------------------------------------------
+RectOverlap:
+    mov ax,[ro_r1]
+    cmp ax,[ro_l2]
+    jl .no
+    mov ax,[ro_r2]
+    cmp ax,[ro_l1]
+    jl .no
+    mov ax,[ro_b1]
+    cmp ax,[ro_t2]
+    jl .no
+    mov ax,[ro_b2]
+    cmp ax,[ro_t1]
+    jl .no
+    stc
+    ret
+.no:
+    clc
     ret
 
 ; ===========================================================================
