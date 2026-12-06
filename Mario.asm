@@ -245,6 +245,37 @@ no_memory:
     mov ax,4C01h
     int 21h
 
+; ===========================================================================
+;  Interrupt handlers (use CS: because DS may be changed by present)
+; ===========================================================================
+;--------------------------------------------------------------------------
+; MODULE 8  timer_isr (INT 08h replacement)
+; purpose : count ticks and seconds, chain to the BIOS handler at 18.2 Hz
+; in/out  : none (hardware interrupt)      destroys: nothing
+; The PIT runs at 30 Hz; bios_acc overflows 18.2 times per second, and
+; on overflow the original handler is called so DOS time stays correct.
+;--------------------------------------------------------------------------
+timer_isr:
+    push ax
+    inc word [cs:tick_count]
+    inc byte [cs:sec_sub]
+    cmp byte [cs:sec_sub],TICKS_PER_SEC
+    jb .chain
+    mov byte [cs:sec_sub],0
+    inc byte [cs:sec_pending]  ; one real second passed (game clock, 5.10)
+.chain:
+    add word [cs:bios_acc],PIT_DIV
+    jc .callold
+    mov al,20h                 ; end of interrupt
+    out 20h,al
+    pop ax
+    iret
+.callold:
+    pop ax
+    pushf
+    call far [cs:old8]         ; BIOS handler sends the EOI and IRETs back here
+    iret
+
 ;--------------------------------------------------------------------------
 ; MODULE 7  kbd_isr (INT 09h replacement)
 ; purpose : keep keys[0..127] = 1 while a key is held, 0 when released
