@@ -245,6 +245,41 @@ no_memory:
     mov ax,4C01h
     int 21h
 
+;--------------------------------------------------------------------------
+; MODULE 7  kbd_isr (INT 09h replacement)
+; purpose : keep keys[0..127] = 1 while a key is held, 0 when released
+; in/out  : none (hardware interrupt)      destroys: nothing
+;--------------------------------------------------------------------------
+kbd_isr:
+    push ax
+    push bx
+    in al,60h
+    cmp al,0E0h                ; extended prefix: ignore, next byte is the code
+    je .ack
+    cmp al,0E1h
+    je .ack
+    mov bl,al
+    and bl,7Fh                 ; scan code without the release bit
+    xor bh,bh
+    mov ah,1                   ; pressed
+    test al,80h
+    jz .set
+    xor ah,ah                  ; bit 7 set = released
+.set:
+    cmp ah,0
+    je .store
+    cmp byte [cs:keys+bx],0
+    jne .store                 ; auto-repeat: not a new press
+    mov byte [cs:edges+bx],1   ; remember "newly pressed" for menus / pause
+.store:
+    mov [cs:keys+bx],ah
+.ack:
+    mov al,20h
+    out 20h,al
+    pop bx
+    pop ax
+    iret
+
 ; ---- map access --------------------------------------------------------------
 GetTile:
 tile_at:                       ; AX = world x, BX = world y -> AL = tile char
